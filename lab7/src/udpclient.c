@@ -8,29 +8,41 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <errno.h>
 
-#define SERV_PORT 20001
-#define BUFSIZE 1024
-#define SADDR struct sockaddr
-#define SLEN sizeof(struct sockaddr_in)
+int ReadNumber(const char *text, int maximum) {
+  errno = 0;
+  char *end = NULL;
+  long value = strtol(text, &end, 10);
 
-int main(int argc, char **argv) {
-  int sockfd, n;
-  char sendline[BUFSIZE], recvline[BUFSIZE + 1];
-  struct sockaddr_in servaddr;
-  struct sockaddr_in cliaddr;
-
-  if (argc != 2) {
-    printf("usage: client <IPaddress of server>\n");
+  if (text[0] == '\0' || *end != '\0' ||
+      errno != 0 || value < 1 || value > maximum) {
+    fprintf(stderr, "Invalid number: %s. Allowed: 1..%d\n",
+            text, maximum);
     exit(1);
   }
 
+  return (int)value;
+}
+
+int main(int argc, char *argv[]) {
+  if (argc != 4) {
+    fprintf(stderr, "Usage: %s IP PORT BUFSIZE\n", argv[0]);
+    return 1;
+  }
+
+  int port = ReadNumber(argv[2], 65535);
+  int bufsize = ReadNumber(argv[3], 65507);
+  int sockfd, n;
+  char sendline[bufsize], recvline[bufsize + 1];
+  struct sockaddr_in servaddr;
+
   memset(&servaddr, 0, sizeof(servaddr));
   servaddr.sin_family = AF_INET;
-  servaddr.sin_port = htons(SERV_PORT);
+  servaddr.sin_port = htons(port);
 
-  if (inet_pton(AF_INET, argv[1], &servaddr.sin_addr) < 0) {
-    perror("inet_pton problem");
+  if (inet_pton(AF_INET, argv[1], &servaddr.sin_addr) != 1) {
+    fprintf(stderr, "Invalid IP address\n");
     exit(1);
   }
   if ((sockfd = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
@@ -38,18 +50,22 @@ int main(int argc, char **argv) {
     exit(1);
   }
 
-  write(1, "Enter string\n", 13);
+  printf("Enter string\n");
 
-  while ((n = read(0, sendline, BUFSIZE)) > 0) {
-    if (sendto(sockfd, sendline, n, 0, (SADDR *)&servaddr, SLEN) == -1) {
+  while ((n = read(0, sendline, bufsize)) > 0) {
+    if (sendto(sockfd, sendline, n, 0, (struct sockaddr *)&servaddr, sizeof(struct sockaddr_in)) == -1) {
       perror("sendto problem");
       exit(1);
     }
 
-    if (recvfrom(sockfd, recvline, BUFSIZE, 0, NULL, NULL) == -1) {
+    int received = recvfrom(sockfd, recvline, bufsize, 0, NULL, NULL);
+
+    if (received == -1) {
       perror("recvfrom problem");
       exit(1);
     }
+
+    recvline[received] = '\0';
 
     printf("REPLY FROM SERVER= %s\n", recvline);
   }

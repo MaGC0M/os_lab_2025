@@ -6,27 +6,42 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <errno.h>
 
-#define BUFSIZE 100
-#define SADDR struct sockaddr
-#define SIZE sizeof(struct sockaddr_in)
+int ReadNumber(const char *text, int maximum) {
+  errno = 0;
+  char *end = NULL;
+  long value = strtol(text, &end, 10);
 
-int main(int argc, char *argv[]) {
-  int fd;
-  int nread;
-  char buf[BUFSIZE];
-  struct sockaddr_in servaddr;
-  if (argc < 3) {
-    printf("Too few arguments \n");
+  if (text[0] == '\0' || *end != '\0' ||
+      errno != 0 || value < 1 || value > maximum) {
+    fprintf(stderr, "Invalid number: %s. Allowed: 1..%d\n",
+            text, maximum);
     exit(1);
   }
+
+  return (int)value;
+}
+
+int main(int argc, char *argv[]) {
+    if (argc != 4) {
+    fprintf(stderr, "Usage: %s IP PORT BUFSIZE\n", argv[0]);
+    return 1;
+  }
+
+  int port = ReadNumber(argv[2], 65535);
+  int bufsize = ReadNumber(argv[3], 65507);
+  int fd;
+  int nread;
+  char buf[bufsize];
+  struct sockaddr_in servaddr;
 
   if ((fd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
     perror("socket creating");
     exit(1);
   }
 
-  memset(&servaddr, 0, SIZE);
+  memset(&servaddr, 0, sizeof(servaddr));
   servaddr.sin_family = AF_INET;
 
   if (inet_pton(AF_INET, argv[1], &servaddr.sin_addr) <= 0) {
@@ -34,15 +49,15 @@ int main(int argc, char *argv[]) {
     exit(1);
   }
 
-  servaddr.sin_port = htons(atoi(argv[2]));
+  servaddr.sin_port = htons(port);
 
-  if (connect(fd, (SADDR *)&servaddr, SIZE) < 0) {
+  if (connect(fd, (struct sockaddr *)&servaddr, sizeof(servaddr)) < 0) {
     perror("connect");
     exit(1);
   }
 
-  write(1, "Input message to send\n", 22);
-  while ((nread = read(0, buf, BUFSIZE)) > 0) {
+  printf("Input message to send\n");
+  while ((nread = read(0, buf, bufsize)) > 0) {
     if (write(fd, buf, nread) < 0) {
       perror("write");
       exit(1);
