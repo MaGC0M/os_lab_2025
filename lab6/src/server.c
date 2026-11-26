@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdint.h>
+#include <inttypes.h>
+#include <errno.h>
+#include "lab6lib.h"
 
 #include <getopt.h>
 #include <netinet/in.h>
@@ -17,32 +21,29 @@ struct FactorialArgs {
   uint64_t begin;
   uint64_t end;
   uint64_t mod;
+  uint64_t result;
 };
 
-uint64_t MultModulo(uint64_t a, uint64_t b, uint64_t mod) {
-  uint64_t result = 0;
-  a = a % mod;
-  while (b > 0) {
-    if (b % 2 == 1)
-      result = (result + a) % mod;
-    a = (a * 2) % mod;
-    b /= 2;
-  }
-
-  return result % mod;
-}
-
 uint64_t Factorial(const struct FactorialArgs *args) {
-  uint64_t ans = 1;
+  uint64_t ans = 1 % args->mod;
 
-  // TODO: your code here
+  if (args->begin > args->end)
+    return ans;
+
+  for (uint64_t i = args->begin; ; i++) {
+    ans = MultModulo(ans, i, args->mod);
+
+    if (i == args->end || ans == 0)
+      break;
+  }
 
   return ans;
 }
 
 void *ThreadFactorial(void *args) {
-  struct FactorialArgs *fargs = (struct FactorialArgs *)args;
-  return (void *)(uint64_t *)Factorial(fargs);
+  struct FactorialArgs *fargs = args;
+  fargs->result = Factorial(fargs);
+  return NULL;
 }
 
 int main(int argc, char **argv) {
@@ -50,11 +51,11 @@ int main(int argc, char **argv) {
   int port = -1;
 
   while (true) {
-    int current_optind = optind ? optind : 1;
-
-    static struct option options[] = {{"port", required_argument, 0, 0},
-                                      {"tnum", required_argument, 0, 0},
-                                      {0, 0, 0, 0}};
+    static struct option options[] = {
+        {"port", required_argument, 0, 0},
+        {"tnum", required_argument, 0, 0},
+        {0, 0, 0, 0}
+    };
 
     int option_index = 0;
     int c = getopt_long(argc, argv, "", options, &option_index);
@@ -65,24 +66,46 @@ int main(int argc, char **argv) {
     switch (c) {
     case 0: {
       switch (option_index) {
-      case 0:
-        port = atoi(optarg);
-        // TODO: your code here
+      case 0: {
+        uint64_t value;
+
+        if (!ConvertStringToUI64(optarg, &value) ||
+            value == 0 || value > 65535) {
+          fprintf(stderr, "Port must be from 1 to 65535\n");
+          return 1;
+        }
+
+        port = (int)value;
         break;
-      case 1:
-        tnum = atoi(optarg);
-        // TODO: your code here
-        break;
-      default:
-        printf("Index %d is out of options\n", option_index);
       }
-    } break;
+
+      case 1: {
+        uint64_t value;
+
+        if (!ConvertStringToUI64(optarg, &value) ||
+            value == 0 || value > 256) {
+          fprintf(stderr, "tnum must be from 1 to 256\n");
+          return 1;
+        }
+
+        tnum = (int)value;
+        break;
+      }
+
+      default:
+        fprintf(stderr, "Unknown option\n");
+        return 1;
+      }
+      break;
+    }
 
     case '?':
-      printf("Unknown argument\n");
-      break;
+      fprintf(stderr, "Unknown argument\n");
+      return 1;
+
     default:
-      fprintf(stderr, "getopt returned character code 0%o?\n", c);
+      fprintf(stderr, "Arguments error\n");
+      return 1;
     }
   }
 
@@ -119,78 +142,111 @@ int main(int argc, char **argv) {
 
   printf("Server listening at %d\n", port);
 
-  while (true) {
-    struct sockaddr_in client;
-    socklen_t client_len = sizeof(client);
-    int client_fd = accept(server_fd, (struct sockaddr *)&client, &client_len);
+  fflush(stdout);
 
-    if (client_fd < 0) {
-      fprintf(stderr, "Could not establish new connection\n");
+while (true) {
+  struct sockaddr_in client;
+  socklen_t client_len = sizeof(client);
+
+  int client_fd = accept(server_fd,
+                         (struct sockaddr *)&client,
+                         &client_len);
+
+  if (client_fd < 0) {
+    if (errno == EINTR)
       continue;
-    }
 
-    while (true) {
-      unsigned int buffer_size = sizeof(uint64_t) * 3;
-      char from_client[buffer_size];
-      int read = recv(client_fd, from_client, buffer_size, 0);
-
-      if (!read)
-        break;
-      if (read < 0) {
-        fprintf(stderr, "Client read failed\n");
-        break;
-      }
-      if (read < buffer_size) {
-        fprintf(stderr, "Client send wrong data format\n");
-        break;
-      }
-
-      pthread_t threads[tnum];
-
-      uint64_t begin = 0;
-      uint64_t end = 0;
-      uint64_t mod = 0;
-      memcpy(&begin, from_client, sizeof(uint64_t));
-      memcpy(&end, from_client + sizeof(uint64_t), sizeof(uint64_t));
-      memcpy(&mod, from_client + 2 * sizeof(uint64_t), sizeof(uint64_t));
-
-      fprintf(stdout, "Receive: %llu %llu %llu\n", begin, end, mod);
-
-      struct FactorialArgs args[tnum];
-      for (uint32_t i = 0; i < tnum; i++) {
-        // TODO: parallel somehow
-        args[i].begin = 1;
-        args[i].end = 1;
-        args[i].mod = mod;
-
-        if (pthread_create(&threads[i], NULL, ThreadFactorial,
-                           (void *)&args[i])) {
-          printf("Error: pthread_create failed!\n");
-          return 1;
-        }
-      }
-
-      uint64_t total = 1;
-      for (uint32_t i = 0; i < tnum; i++) {
-        uint64_t result = 0;
-        pthread_join(threads[i], (void **)&result);
-        total = MultModulo(total, result, mod);
-      }
-
-      printf("Total: %llu\n", total);
-
-      char buffer[sizeof(total)];
-      memcpy(buffer, &total, sizeof(total));
-      err = send(client_fd, buffer, sizeof(total), 0);
-      if (err < 0) {
-        fprintf(stderr, "Can't send data to client\n");
-        break;
-      }
-    }
-
-    shutdown(client_fd, SHUT_RDWR);
-    close(client_fd);
+    perror("accept");
+    break;
   }
+
+  while (true) {
+    uint64_t task[3];
+
+    if (!RecvAll(client_fd, task, sizeof(task)))
+      break;
+
+    uint64_t begin = task[0];
+    uint64_t end = task[1];
+    uint64_t mod = task[2];
+
+    if (begin == 0 || end < begin || mod == 0) {
+      fprintf(stderr, "Invalid task\n");
+      break;
+    }
+
+    printf("Receive: begin=%" PRIu64 ", end=%" PRIu64
+           ", mod=%" PRIu64 "\n", begin, end, mod);
+
+    uint64_t length = end - begin + 1;
+    int workers = tnum;
+
+    if (length < (uint64_t)workers)
+      workers = (int)length;
+
+    pthread_t threads[256];
+    struct FactorialArgs args[256] = {0};
+
+    uint64_t next_begin = begin;
+    int started = 0;
+
+    for (int i = 0; i < workers; i++) {
+      uint64_t part_size = length / (uint64_t)workers;
+
+      if ((uint64_t)i < length % (uint64_t)workers)
+        part_size++;
+
+      args[i].begin = next_begin;
+      args[i].end = next_begin + (part_size - 1);
+      args[i].mod = mod;
+
+      int error = pthread_create(&threads[i], NULL,
+                                 ThreadFactorial, &args[i]);
+
+      if (error != 0) {
+        fprintf(stderr, "pthread_create: %s\n", strerror(error));
+        break;
+      }
+
+      started++;
+
+      if (i + 1 < workers)
+        next_begin = args[i].end + 1;
+    }
+
+    for (int i = 0; i < started; i++) {
+      int error = pthread_join(threads[i], NULL);
+
+      if (error != 0) {
+        fprintf(stderr, "pthread_join: %s\n", strerror(error));
+        exit(1);
+      }
+    }
+
+    if (started != workers) {
+      fprintf(stderr, "Calculation failed\n");
+      break;
+    }
+
+    uint64_t total = 1 % mod;
+
+    for (int i = 0; i < workers; i++)
+      total = MultModulo(total, args[i].result, mod);
+
+    if (!SendAll(client_fd, &total, sizeof(total))) {
+      fprintf(stderr, "Cannot send result\n");
+      break;
+    }
+
+    printf("Total: %" PRIu64 "\n", total);
+    fflush(stdout);
+  }
+
+  shutdown(client_fd, SHUT_RDWR);
+  close(client_fd);
+}
+
+  close(server_fd);
 
   return 0;
 }
